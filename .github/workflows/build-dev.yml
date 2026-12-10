@@ -36,9 +36,13 @@ jobs:
 
       - name: 安装 Android SDK 组件
         run: |
-          yes | sdkmanager --licenses > /dev/null
-          sdkmanager --install 'platform-tools' 'platforms;android-37.0' 'build-tools;37.0.0' \
-            || sdkmanager --install 'platform-tools' 'platforms;android-37' 'build-tools;37.0.0'
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          mgr=$(ls "$sdk"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)
+          [ -x "$mgr" ] || mgr=$(find / -type f -name sdkmanager -perm -u+x 2>/dev/null | head -1)
+          echo "sdkmanager: $mgr"
+          yes | "$mgr" --sdk_root="$sdk" --licenses > /dev/null
+          "$mgr" --sdk_root="$sdk" --install 'platform-tools' 'platforms;android-37.0' 'build-tools;37.0.0' || \
+          "$mgr" --sdk_root="$sdk" --install 'platform-tools' 'platforms;android-37' 'build-tools;37.0.0'
 
       - name: 编译
         run: |
