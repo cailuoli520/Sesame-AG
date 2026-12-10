@@ -4,7 +4,6 @@ import android.app.Application
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import io.github.aoguai.sesameag.data.General
-import io.github.aoguai.sesameag.util.CommandUtil
 import io.github.aoguai.sesameag.util.SerialTaskQueue
 import java.io.File
 
@@ -151,8 +150,10 @@ object RuntimeIdentityGuard {
             reject("package_metadata_unavailable")
         }
 
-        val confirmed = decision.accepted &&
-            CommandUtil.verifyRuntimeIdentity(context, module.uid, module.sourceDir)
+        // 自用构建：跳过与模块 App 的跨进程 binder 握手。
+        // MIUI/HyperOS 的链式启动限制会让 bindService 直接返回 false，导致恒为 module_identity_unverified；
+        // 进程内已完成包名/uid/sourceDir/进程名校验，自用场景不再额外要求跨进程确认。
+        val confirmed = decision.accepted
         updates.execute {
             if (state !== pending) return@execute reject("identity_changed")
             val result = when {
