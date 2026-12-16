@@ -11,7 +11,7 @@ on:
         options: [debug, release]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -55,3 +55,40 @@ jobs:
           path: app/build/outputs/apk/**/*.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: 生成更新日志
+        run: |
+          TAG="dev-r${{ github.run_number }}"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          PREV=$(git describe --tags --abbrev=0 --match 'dev-r*' 2>/dev/null || true)
+          if [ -n "$PREV" ]; then
+            RANGE_NOTE="自上次构建 \`$PREV\` 以来（不含 CI 提交）："
+            LOG=$(git log --no-merges --pretty=format:'- %h %s' "$PREV..HEAD" -- . ':(exclude).github' || true)
+          else
+            RANGE_NOTE="首次自动构建，显示最近 30 条提交："
+            LOG=$(git log --no-merges --pretty=format:'- %h %s' -30 HEAD -- . ':(exclude).github' || true)
+          fi
+          [ -n "$LOG" ] || LOG="（无应用代码变更，仅 CI/构建调整）"
+          {
+            echo "自动构建：variant=\`${VARIANT}\` · commit=\`$GITHUB_SHA\` · tag=\`$TAG\`"
+            echo
+            echo "## 更新内容"
+            echo
+            echo "$RANGE_NOTE"
+            echo
+            echo "$LOG"
+            echo
+          } > body.md
+          cat body.md
+
+      - name: 发布 Release（含更新日志）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APKS=$(find app/build/outputs/apk -type f -name '*.apk')
+          [ -n "$APKS" ] || { echo "未找到 APK"; exit 1; }
+          gh release view "$TAG" >/dev/null 2>&1 && gh release delete "$TAG" --yes --cleanup-tag || true
+          gh release create "$TAG" $APKS --target "$GITHUB_SHA" \
+            --title "Sesame-AG dev ${VARIANT} r${{ github.run_number }}" \
+            --notes-file body.md \
+            --latest
