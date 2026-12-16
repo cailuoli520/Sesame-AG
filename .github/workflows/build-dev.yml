@@ -56,27 +56,66 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: 生成更新日志
+      - name: 计算上游版本与基线
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="dev-r${{ github.run_number }}"
+          UP_TAG=$(gh api "repos/Sesame-AG/Sesame-AG/tags?per_page=1" --jq '.[0].name' 2>/dev/null || true)
+          [ -n "$UP_TAG" ] || UP_TAG="dev-$(date +%Y%m%d)"
+          TAG="$UP_TAG"
+          N=2
+          while gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; do
+            TAG="$UP_TAG-b$N"; N=$((N+1))
+          done
           echo "TAG=$TAG" >> "$GITHUB_ENV"
-          PREV=$(git describe --tags --abbrev=0 --match 'dev-r*' 2>/dev/null || true)
-          if [ -n "$PREV" ]; then
-            RANGE_NOTE="自上次构建 \`$PREV\` 以来（不含 CI 提交）："
-            LOG=$(git log --no-merges --pretty=format:'- %h %s' "$PREV..HEAD" -- . ':(exclude).github' || true)
+          echo "UP_TAG=$UP_TAG" >> "$GITHUB_ENV"
+          PREV=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" --jq '.[0].body // ""' 2>/dev/null | grep -oE 'commit=`[0-9a-f]{40}' | head -1 | sed 's/commit=`//')
+          if [ -n "$PREV" ] && git merge-base --is-ancestor "$PREV" HEAD 2>/dev/null; then
+            echo "PREV=$PREV" >> "$GITHUB_ENV"
           else
-            RANGE_NOTE="首次自动构建，显示最近 30 条提交："
-            LOG=$(git log --no-merges --pretty=format:'- %h %s' -30 HEAD -- . ':(exclude).github' || true)
+            echo "PREV=" >> "$GITHUB_ENV"
           fi
-          [ -n "$LOG" ] || LOG="（无应用代码变更，仅 CI/构建调整）"
+          echo "TAG=$TAG · 基线PREV=${PREV:-无(首次发布)}"
+
+      - name: 生成功能级更新日志
+        run: |
+          if [ -n "$PREV" ]; then
+            git log --no-merges --pretty=format:'%h%x09%s' "$PREV..HEAD" -- . ':(exclude).github' > commits.tsv || true
+          else
+            git log --no-merges --pretty=format:'%h%x09%s' -30 HEAD -- . ':(exclude).github' > commits.tsv || true
+          fi
+          rm -f add.md del.md fix.md imp.md oth.md
+          awk -F'\t' '
+            {
+              if ($2 ~ /(移除|删除|去掉|取消|不再|remove|delete|drop)/) printf "- %s %s\n", $1, $2 > "del.md"
+              else if ($2 ~ /(新增|添加|增加|支持|实现|适配|feat|add )/) printf "- %s %s\n", $1, $2 > "add.md"
+              else if ($2 ~ /(修复|修正|解决|兼容|崩溃|fix)/) printf "- %s %s\n", $1, $2 > "fix.md"
+              else if ($2 ~ /(优化|重构|改进|调整|升级|清理|更新|refactor|perf|optim)/) printf "- %s %s\n", $1, $2 > "imp.md"
+              else printf "- %s %s\n", $1, $2 > "oth.md"
+            }' commits.tsv
           {
-            echo "自动构建：variant=\`${VARIANT}\` · commit=\`$GITHUB_SHA\` · tag=\`$TAG\`"
+            echo "自动构建（上游版本 \`$UP_TAG\`）：variant=\`${VARIANT}\` · commit=\`$GITHUB_SHA\` · tag=\`$TAG\`"
             echo
-            echo "## 更新内容"
-            echo
-            echo "$RANGE_NOTE"
-            echo
-            echo "$LOG"
+            echo "## 功能变更"
+            if [ -n "$PREV" ]; then
+              STAT=$(git diff --shortstat "$PREV..HEAD" 2>/dev/null || true)
+              [ -n "$STAT" ] && { echo; echo "代码规模（\`$(git rev-parse --short "$PREV")\` → HEAD）：$STAT"; }
+            fi
+            for s in add del fix imp oth; do
+              [ -s "$s.md" ] || continue
+              case $s in
+                add) echo; echo "### ✨ 新增";;
+                del) echo; echo "### 🗑 移除";;
+                fix) echo; echo "### 🐛 修复";;
+                imp) echo; echo "### ⚡ 优化/调整";;
+                oth) echo; echo "### 📦 其他";;
+              esac
+              echo
+              cat "$s.md"
+            done
+            if [ ! -s add.md ] && [ ! -s del.md ] && [ ! -s fix.md ] && [ ! -s imp.md ] && [ ! -s oth.md ]; then
+              echo; echo "（与上一发布相比无提交变更，同一代码重构建）"
+            fi
             echo
           } > body.md
           cat body.md
@@ -87,8 +126,8 @@ jobs:
         run: |
           APKS=$(find app/build/outputs/apk -type f -name '*.apk')
           [ -n "$APKS" ] || { echo "未找到 APK"; exit 1; }
-          gh release view "$TAG" >/dev/null 2>&1 && gh release delete "$TAG" --yes --cleanup-tag || true
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" 2>/dev/null || true
           gh release create "$TAG" $APKS --target "$GITHUB_SHA" \
-            --title "Sesame-AG dev ${VARIANT} r${{ github.run_number }}" \
+            --title "Sesame-AG $TAG" \
             --notes-file body.md \
             --latest
