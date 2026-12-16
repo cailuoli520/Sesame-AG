@@ -63,13 +63,18 @@ jobs:
           UP_TAG=$(gh api "repos/Sesame-AG/Sesame-AG/tags?per_page=1" --jq '.[0].name' 2>/dev/null || true)
           [ -n "$UP_TAG" ] || UP_TAG="dev-$(date +%Y%m%d)"
           TAG="$UP_TAG"
-          N=2
-          while gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; do
-            TAG="$UP_TAG-b$N"; N=$((N+1))
-          done
+          # 版本号不加后缀：同版本重建=替换旧 Release；同名 tag 强移到本次构建提交
+          PREV=""
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json body > /tmp/oldrel.json 2>/dev/null; then
+            PREV=$(jq -r .body /tmp/oldrel.json 2>/dev/null | grep -oE 'commit=`[0-9a-f]{40}' | head -1 | sed 's/commit=`//' || true)
+            gh release delete "$TAG" --yes --cleanup-tag -R "$GITHUB_REPOSITORY" 2>/dev/null || true
+          fi
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" 2>/dev/null || true
+          if [ -z "$PREV" ]; then
+            PREV=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" --jq '.[0].body // ""' 2>/dev/null | grep -oE 'commit=`[0-9a-f]{40}' | head -1 | sed 's/commit=`//')
+          fi
           echo "TAG=$TAG" >> "$GITHUB_ENV"
           echo "UP_TAG=$UP_TAG" >> "$GITHUB_ENV"
-          PREV=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" --jq '.[0].body // ""' 2>/dev/null | grep -oE 'commit=`[0-9a-f]{40}' | head -1 | sed 's/commit=`//')
           if [ -n "$PREV" ] && git merge-base --is-ancestor "$PREV" HEAD 2>/dev/null; then
             echo "PREV=$PREV" >> "$GITHUB_ENV"
           else
